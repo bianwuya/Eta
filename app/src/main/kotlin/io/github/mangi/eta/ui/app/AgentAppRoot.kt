@@ -752,6 +752,7 @@ fun AgentAppRoot(
                             onBack = ::popRoute,
                             onExport = agentState::exportBackup,
                             onImport = agentState::importBackup,
+                            onPortableRestore = agentState::restorePortableBackup,
                         )
                     }
                     entry<AppRoute.Memory>(swipeDismiss = activeSwipeDismiss) {

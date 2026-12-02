@@ -62,6 +62,61 @@ class EtaBackupRepositoryTest {
     }
 
     @Test
+    fun portableExportExcludesCodexAndPortableImportPreservesLocalCodexCredentialIdentity() = runBlocking {
+        val local = OpenAiCompatibleProviderSetting(
+            id = "local-codex", name = "本机订阅", baseUrl = "https://api.openai.com/v1",
+            authMode = ProviderAuthModes.OPENAI_CHATGPT,
+            models = listOf(Model(id = "local-codex-model", modelId = "gpt-test", displayName = "local")),
+        )
+        ProviderRepository.addProvider(local)
+        val dao = EtaDatabase.get(context).providerDao()
+        val localRow = requireNotNull(dao.providerById(local.id))
+        val export = ByteArrayOutputStream()
+        EtaBackupRepository.export(context, export, excludeCodexSubscription = true)
+        val exported = Json.decodeFromString<EtaBackupDocument>(export.toString(Charsets.UTF_8.name()))
+        assertFalse(exported.providers.any { it.provider.id == local.id })
+        val incoming = EtaBackupDocument(exportedAt = 0, providers = listOf(
+            EtaBackupProvider(localRow.provider.copy(name = "不得覆盖", authMode = ProviderAuthModes.API_KEY, apiKey = "untrusted")),
+        ))
+        val forgotten = mutableListOf<String>()
+        EtaBackupRepository.import(context, ByteArrayInputStream(Json.encodeToString(incoming).toByteArray()),
+            forgetCredentials = forgotten::add, preserveCodexAccounts = true)
+        val after = requireNotNull(dao.providerById(local.id))
+        assertEquals(localRow.provider, after.provider)
+        assertEquals(localRow.models, after.models)
+        assertFalse(local.id in forgotten)
+    }
+
+    @Test
+    fun portableModelIdCollisionWithRetainedCodexRejectsBeforeWritingAnything() = runBlocking {
+        val local = OpenAiCompatibleProviderSetting(
+            id = "local-codex-collision", name = "local", baseUrl = "https://api.openai.com/v1",
+            authMode = ProviderAuthModes.OPENAI_CHATGPT,
+            models = listOf(Model(id = "shared-model-id", modelId = "local-model", displayName = "local")),
+        )
+        ProviderRepository.addProvider(local)
+        AgentMemoryRepository.replaceAll("must remain")
+        val dao = EtaDatabase.get(context).providerDao()
+        val original = requireNotNull(dao.providerById(local.id))
+        val document = EtaBackupDocument(exportedAt = 0, memoryMd = "must not apply", providers = listOf(
+            EtaBackupProvider(original.provider.copy(id = "incoming-api", authMode = ProviderAuthModes.API_KEY),
+                original.models.map { it.copy(providerId = "incoming-api", modelId = "incoming-model") }),
+        ))
+        var committed = false
+        val forgotten = mutableListOf<String>()
+        val failure = runCatching {
+            EtaBackupRepository.import(context, ByteArrayInputStream(Json.encodeToString(document).toByteArray()),
+                onCommitted = { committed = true }, forgetCredentials = forgotten::add, preserveCodexAccounts = true)
+        }.exceptionOrNull()
+        assertTrue(failure is IllegalArgumentException)
+        assertFalse(committed)
+        assertTrue(forgotten.isEmpty())
+        assertEquals(original, dao.providerById(local.id))
+        assertEquals(null, dao.providerById("incoming-api"))
+        assertEquals("must remain", AgentMemoryRepository.snapshot().content)
+    }
+
+    @Test
     fun oauthBackupPreservesConnectionModeButCannotRestoreSecretThroughApiKey() = runBlocking {
         ProviderRepository.addProvider(OpenAiCompatibleProviderSetting(
             id = "oauth-backup", name = "订阅", baseUrl = "https://api.openai.com/v1",

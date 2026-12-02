@@ -265,6 +265,7 @@ class AppThemeAndScreensTest {
                                 onBack = { backPressedCount++ },
                                 onExport = { error("unused") },
                                 onImport = { error("unused") },
+                                onPortableRestore = { _, _ -> },
                             )
                             12 -> AgentMemoryScreen(state = memoryState, onAction = {})
                             13 -> SpeechSettingsScreen(onBack = { backPressedCount++ }, onNavigate = {})

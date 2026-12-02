@@ -431,7 +431,25 @@ internal class AgentAppState(
     suspend fun exportBackup(output: OutputStream): EtaBackupSummary =
         EtaBackupRepository.export(appContext, output)
 
-    suspend fun importBackup(input: InputStream): EtaBackupSummary {
+    suspend fun importBackup(input: InputStream): EtaBackupSummary = withBackupRestore { onCommitted ->
+        EtaBackupRepository.import(appContext, input, onCommitted = onCommitted)
+    }
+
+    suspend fun restorePortableBackup(
+        staged: io.github.mangi.eta.data.repository.backup.EtaPortableBackup.Staged,
+        selected: Set<io.github.mangi.eta.data.repository.backup.EtaPortablePart>,
+    ) {
+        withBackupRestore(
+            reloadConversations = io.github.mangi.eta.data.repository.backup.EtaPortablePart.DATA in selected,
+        ) { onCommitted ->
+            io.github.mangi.eta.data.repository.backup.EtaPortableBackup.restore(appContext, staged, selected, onCommitted)
+        }
+    }
+
+    private suspend fun <T> withBackupRestore(
+        reloadConversations: Boolean = true,
+        restore: suspend (() -> Unit) -> T,
+    ): T {
         val locallyBusy = withContext(Dispatchers.Main.immediate) {
             branchingConversationId != null || runStore.hasActiveRuns || conversationsById.values.any { it.isStreaming }
         }
@@ -466,14 +484,14 @@ internal class AgentAppState(
             pendingPersistence?.join()
             return conversationLoadMutex.withLock {
                 try {
-                    val summary = EtaBackupRepository.import(appContext, input, onCommitted = { imported = true })
-                    reloadConversationsAfterBackup()
+                    val summary = restore { imported = true }
+                    if (reloadConversations) reloadConversationsAfterBackup()
                     reloaded = true
                     summary
                 } catch (failure: Throwable) {
                     if (imported && !reloaded) {
                         try {
-                            withContext(NonCancellable) { reloadConversationsAfterBackup() }
+                            if (reloadConversations) withContext(NonCancellable) { reloadConversationsAfterBackup() }
                             reloaded = true
                         } catch (reloadFailure: Throwable) {
                             failure.addSuppressed(reloadFailure)

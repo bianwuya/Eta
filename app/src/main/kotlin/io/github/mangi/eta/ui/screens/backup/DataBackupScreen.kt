@@ -3,6 +3,7 @@ package io.github.mangi.eta.ui.screens.backup
 import android.content.Context
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.padding
@@ -20,6 +21,8 @@ import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.core.safeLogType
 import io.github.mangi.eta.core.safeStackTrace
 import io.github.mangi.eta.data.repository.backup.EtaBackupSummary
+import io.github.mangi.eta.data.repository.backup.EtaPortableBackup
+import io.github.mangi.eta.data.repository.backup.EtaPortablePart
 import io.github.mangi.eta.ui.components.DialogActions
 import io.github.mangi.eta.ui.components.ScaffoldPage
 import io.github.mangi.eta.ui.components.currentGlassOverlayBackdrop
@@ -43,9 +46,14 @@ internal fun DataBackupScreen(
     onBack: () -> Unit,
     onExport: suspend (OutputStream) -> EtaBackupSummary,
     onImport: suspend (InputStream) -> EtaBackupSummary,
+    onPortableRestore: suspend (EtaPortableBackup.Staged, Set<EtaPortablePart>) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
+    var portableBusy by remember { mutableStateOf(false) }
+    val anyBusy = busy || portableBusy
+    fun isBusy() = busy || portableBusy
+    BackHandler(enabled = anyBusy) { }
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
     var showImportDialog by remember { mutableStateOf(false) }
 
@@ -62,7 +70,7 @@ internal fun DataBackupScreen(
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        if (uri == null || isBusy()) return@rememberLauncherForActivityResult
         scope.launch {
             busy = true
             try {
@@ -89,7 +97,7 @@ internal fun DataBackupScreen(
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri != null) {
+        if (uri != null && !isBusy()) {
             pendingImportUri = uri
             showImportDialog = true
         }
@@ -101,14 +109,14 @@ internal fun DataBackupScreen(
         stringResource(R.string.action_import)
     }
     val onDismissImport: () -> Unit = {
-        if (!busy) {
+        if (!isBusy()) {
             showImportDialog = false
             pendingImportUri = null
         }
     }
     val onConfirmImport: () -> Unit = {
         val uri = pendingImportUri
-        if (uri != null) {
+        if (uri != null && !isBusy()) {
             showImportDialog = false
             scope.launch {
                 busy = true
@@ -137,7 +145,7 @@ internal fun DataBackupScreen(
 
     ScaffoldPage(
         title = stringResource(R.string.data_backup_title),
-        onBack = onBack,
+        onBack = { if (!isBusy()) onBack() },
         overlay = {
             GlassDialog(
                 show = showImportDialog,
@@ -149,8 +157,8 @@ internal fun DataBackupScreen(
                 DialogActions(
                     confirmText = confirmImportText,
                     destructive = true,
-                    cancelEnabled = !busy,
-                    confirmEnabled = !busy,
+                    cancelEnabled = !anyBusy,
+                    confirmEnabled = !anyBusy,
                     onCancel = onDismissImport,
                     onConfirm = onConfirmImport,
                 )
@@ -179,24 +187,32 @@ internal fun DataBackupScreen(
                 ArrowPreference(
                     title = stringResource(R.string.data_backup_export),
                     summary = if (busy) stringResource(R.string.data_backup_working) else null,
-                    enabled = !busy,
+                    enabled = !anyBusy,
                     endActions = {
                         if (busy) {
                             InfiniteProgressIndicator(size = 20.dp)
                         }
                     },
                     onClick = {
-                        exportLauncher.launch(defaultBackupFileName())
+                        if (!isBusy()) exportLauncher.launch(defaultBackupFileName())
                     },
                 )
                 ArrowPreference(
                     title = stringResource(R.string.data_backup_import),
-                    enabled = !busy,
+                    enabled = !anyBusy,
                     onClick = {
-                        importLauncher.launch(arrayOf("application/json", "text/plain"))
+                        if (!isBusy()) importLauncher.launch(arrayOf("application/json", "text/plain"))
                     },
                 )
             }
+        }
+        item(key = "portable_backup") {
+            EtaPortableBackupControls(
+                context = context,
+                onRestoreBackup = onPortableRestore,
+                externalBusy = busy,
+                onBusyChange = { portableBusy = it },
+            )
         }
     }
 }
