@@ -59,6 +59,7 @@ internal object OpenAiResponsesProvider : AgentProviderClient {
             authMode = config.authMode,
             request = httpRequest,
             controller = runController,
+            requestSelection = request.credentialSelection,
         ) { response ->
             onEvent(ProviderEvent.ResponseHeaders(response.code))
             if (!response.isSuccessful) {

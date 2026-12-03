@@ -69,14 +69,14 @@ internal class ProviderLoginStore(
         }
     }
 
-    fun login(provider: ProviderSetting) {
+    fun login(provider: ProviderSetting, targetAccountId: String? = null) {
         if (mutableState.value.isBusy || provider.id != providerId) return
         runOperation(provider.authMode, ProviderLoginPhase.Saving) { activeController, attempt ->
             withContext(ioDispatcher) { operations.save(provider) }
             activeController.throwIfCancelled()
             mutableState.value = mutableState.value.copy(phase = ProviderLoginPhase.Authorizing)
             val account = withContext(ioDispatcher) {
-                operations.login(providerId, provider.authMode, activeController) { prompt ->
+                operations.loginAccount(providerId, provider.authMode, targetAccountId, activeController) { prompt ->
                     scope.launch {
                         if (generation == attempt && !activeController.isCancelled &&
                             mutableState.value.phase == ProviderLoginPhase.Authorizing
@@ -85,6 +85,11 @@ internal class ProviderLoginStore(
                         }
                     }
                 }
+            }
+            if (provider.authMode == ProviderAuthModes.OPENAI_CHATGPT && !operations.hasEnabledCodexAccount(providerId)) {
+                mutableState.value = mutableState.value.copy(account = account, prompt = null,
+                    message = "订阅已添加，启用后即可使用。")
+                return@runOperation
             }
             mutableState.value = mutableState.value.copy(account = account, prompt = null, phase = ProviderLoginPhase.SyncingModels)
             val count = withContext(ioDispatcher) { operations.syncModels(providerId, provider.authMode) }
@@ -181,6 +186,7 @@ internal class ProviderLoginStore(
 }
 
 internal interface ProviderLoginOperations {
+    fun hasEnabledCodexAccount(providerId: String): Boolean = true
     suspend fun save(provider: ProviderSetting)
     fun account(providerId: String, authMode: String): ProviderAccountSummary?
     fun login(
@@ -189,11 +195,18 @@ internal interface ProviderLoginOperations {
         controller: AgentRunController,
         onPrompt: (ProviderLoginPrompt) -> Unit,
     ): ProviderAccountSummary
+    fun loginAccount(providerId: String, authMode: String, targetAccountId: String?, controller: AgentRunController,
+        onPrompt: (ProviderLoginPrompt) -> Unit): ProviderAccountSummary = login(providerId, authMode, controller, onPrompt)
     suspend fun syncModels(providerId: String, authMode: String): Int
     fun disconnect(providerId: String, authMode: String, controller: AgentRunController): Boolean?
 }
 
 private object RepositoryProviderLoginOperations : ProviderLoginOperations {
+    override fun hasEnabledCodexAccount(providerId: String) = ProviderCredentialRepository.codexSubscriptions().account(providerId) != null
+    override fun loginAccount(providerId: String, authMode: String, targetAccountId: String?, controller: AgentRunController,
+        onPrompt: (ProviderLoginPrompt) -> Unit): ProviderAccountSummary =
+        if (authMode == ProviderAuthModes.OPENAI_CHATGPT) ProviderCredentialRepository.codexSubscriptions().login(providerId, controller, onPrompt, targetAccountId)
+        else login(providerId, authMode, controller, onPrompt)
     override suspend fun save(provider: ProviderSetting) {
         ProviderRepository.updateProvider(provider)
         RuntimeConfigRepository.syncToRemotePreferences(EtaApp.serviceInstance)

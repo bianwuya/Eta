@@ -428,6 +428,7 @@ private fun ProviderConfigTab(
                     },
                     onDisconnect = loginStore::disconnect,
                     onCancel = loginStore::cancel,
+                    onRelogin = { accountId -> loginStore.login(draft.toProvider(provider), accountId) },
                 )
                 BasicComponent(
                     title = stringResource(R.string.ui_test_connection_10b7d8),

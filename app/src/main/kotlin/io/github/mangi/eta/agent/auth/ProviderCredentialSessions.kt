@@ -27,30 +27,46 @@ internal class ProviderCredentialSessions(
         return session.stateLock.withLock { storage.read(providerId)?.takeIf { it.authMode == authMode }?.summary() }
     }
 
-    fun binding(providerId: String, authMode: String): ProviderCredentialBinding {
+    fun credential(slotId: String): ProviderCredential? = session(slotId).stateLock.withLock { storage.read(slotId) }
+
+    fun install(slotId: String, credential: ProviderCredential) {
+        val session = session(slotId)
+        session.stateLock.withLock {
+            storage.write(slotId, credential)
+            ++session.generation
+            ++session.loginGeneration
+        }
+    }
+
+    fun binding(providerId: String, authMode: String, connectionId: String = providerId): ProviderCredentialBinding {
         val session = session(providerId)
         return session.stateLock.withLock {
             requireCredential(storage.read(providerId), authMode)
-            ProviderCredentialBinding(providerId, authMode, session.generation)
+            ProviderCredentialBinding(connectionId, authMode, session.generation, providerId)
         }
     }
 
     fun isCurrent(binding: ProviderCredentialBinding): Boolean {
-        val session = session(binding.providerId)
+        val session = session(binding.credentialSlotId)
         return session.stateLock.withLock {
-            val credential = storage.read(binding.providerId)
+            val credential = storage.read(binding.credentialSlotId)
             session.generation == binding.generation && credential?.authMode == binding.authMode &&
                 credential.subject != null && credential.accessToken.isNotBlank() && credential.planEnabled
         }
     }
 
     fun login(providerId: String, authMode: String, controller: AgentRunController,
-        onPrompt: (ProviderLoginPrompt) -> Unit): ProviderAccountSummary {
+        onPrompt: (ProviderLoginPrompt) -> Unit): ProviderAccountSummary =
+        loginCredential(providerId, authMode, controller, onPrompt).summary()
+
+    fun loginCredential(providerId: String, authMode: String, controller: AgentRunController,
+        onPrompt: (ProviderLoginPrompt) -> Unit, accept: (ProviderCredential) -> Unit = {}): ProviderCredential {
         val provider = OAuthProvider.fromAuthMode(authMode)
         val session = session(providerId)
         val loginGeneration = session.stateLock.withLock { ++session.loginGeneration }
         val credential = oauth.login(provider, controller, onPrompt)
         controller.throwIfCancelled()
+        accept(credential)
         val saved = session.stateLock.withLock {
             controller.throwIfCancelled()
             // 浏览器登录尚未成功时，原会话仍可刷新；取消登录不能丢掉已经轮换的凭据。
@@ -59,17 +75,18 @@ internal class ProviderCredentialSessions(
             ++session.generation
             credential
         }
-        return saved.summary()
+        return saved
     }
 
     fun accessToken(providerId: String, authMode: String, controller: AgentRunController,
-        rejectedAccessToken: String? = null): String {
+        rejectedAccessToken: String? = null, expectedGeneration: Long? = null): String {
         OAuthProvider.fromAuthMode(authMode)
         val session = session(providerId)
         while (!session.refreshLock.tryLock(100, TimeUnit.MILLISECONDS)) controller.throwIfCancelled()
         try {
             controller.throwIfCancelled()
             val (generation, credential) = session.stateLock.withLock {
+                expectedGeneration?.let { requireGeneration(session.generation, it) }
                 session.generation to requireCredential(storage.read(providerId), authMode)
             }
             val rejected = rejectedAccessToken != null && rejectedAccessToken == credential.accessToken
@@ -91,6 +108,9 @@ internal class ProviderCredentialSessions(
             // 轮换已在服务端完成，即使调用方刚取消，也先保存有效结果，避免丢失新的 refresh token。
             session.stateLock.withLock {
                 requireGeneration(session.generation, generation)
+                if (refreshed.subject != credential.subject || refreshed.accountId != credential.accountId) {
+                    throw ProviderAuthException("oauth_account_mismatch", "刷新后的订阅身份不一致，请重新登录")
+                }
                 storage.write(providerId, refreshed)
             }
             controller.throwIfCancelled()
@@ -99,6 +119,9 @@ internal class ProviderCredentialSessions(
             session.refreshLock.unlock()
         }
     }
+
+    fun accessToken(binding: ProviderCredentialBinding, controller: AgentRunController, rejected: String? = null): String =
+        accessToken(binding.credentialSlotId, binding.authMode, controller, rejected, binding.generation)
 
     fun disconnect(providerId: String, authMode: String, controller: AgentRunController): Boolean? {
         val session = session(providerId)

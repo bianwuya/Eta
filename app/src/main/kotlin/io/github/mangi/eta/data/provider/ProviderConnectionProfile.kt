@@ -38,9 +38,10 @@ internal enum class ProviderConnectionProfile(
         OpenAiEndpointMode.RESPONSES -> "$baseUrl/responses"
         else -> "$baseUrl/chat/completions"
     }
+    val usageUrl: String? get() = if (this == OPENAI_CODEX) "https://chatgpt.com/backend-api/wham/usage" else null
 
     fun requireRequestTarget(url: HttpUrl) {
-        require(url == modelsUrl.toHttpUrl() || url == inferenceUrl.toHttpUrl()) {
+        require(url == modelsUrl.toHttpUrl() || url == inferenceUrl.toHttpUrl() || usageUrl?.toHttpUrl() == url) {
             "订阅凭据只能用于对应服务商的官方模型接口"
         }
     }

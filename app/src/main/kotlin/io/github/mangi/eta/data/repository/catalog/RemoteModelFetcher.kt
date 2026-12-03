@@ -93,15 +93,16 @@ internal object RemoteModelFetcher {
             try {
                 controller.throwIfCancelled()
                 val profile = ProviderConnectionProfile.forAuthMode(provider.authMode)
-                val binding = profile?.let { credentials.binding(provider.id, provider.authMode) }
+                val requestCredentials = if (profile == null) credentials else credentials.forRequest(provider.id, provider.authMode)
+                val binding = profile?.let { requestCredentials.binding(provider.id, provider.authMode) }
                 val fetched = when {
                     provider is GeminiProviderSetting -> GeminiModelCatalog.fetch(
                         provider, controller, maxBytes = MAX_CATALOG_BYTES,
                     ) { request, maxBytes ->
-                        executeJson(request, provider, controller, client, credentials, maxBytes)
+                        executeJson(request, provider, controller, client, requestCredentials, maxBytes)
                     }
-                    profile == null && provider is AnthropicProviderSetting -> fetchAnthropic(provider, controller, client, credentials)
-                    else -> fetchOpenAiCompatible(provider, controller, client, credentials)
+                    profile == null && provider is AnthropicProviderSetting -> fetchAnthropic(provider, controller, client, requestCredentials)
+                    else -> fetchOpenAiCompatible(provider, controller, client, requestCredentials)
                 }
                 val models = if (profile == ProviderConnectionProfile.OPENAI_CODEX) fetched else fetched.filter(::isChatCapableModel)
                 controller.throwIfCancelled()
@@ -134,12 +135,22 @@ internal object RemoteModelFetcher {
     }
 
     internal interface Credentials {
+        fun forRequest(providerId: String, authMode: String): Credentials = this
         fun binding(providerId: String, authMode: String): ProviderCredentialBinding
         fun isCurrent(binding: ProviderCredentialBinding): Boolean
         fun accessToken(providerId: String, authMode: String, controller: AgentRunController, rejected: String?): String
     }
 
     private object StoredCredentials : Credentials {
+        override fun forRequest(providerId: String, authMode: String): Credentials {
+            val fixed = ProviderCredentialRepository.binding(providerId, authMode)
+            return object : Credentials {
+                override fun binding(providerId: String, authMode: String) = fixed
+                override fun isCurrent(binding: ProviderCredentialBinding) = ProviderCredentialRepository.isCurrent(binding)
+                override fun accessToken(providerId: String, authMode: String, controller: AgentRunController, rejected: String?) =
+                    ProviderCredentialRepository.accessToken(fixed, controller, rejected)
+            }
+        }
         override fun binding(providerId: String, authMode: String) = ProviderCredentialRepository.binding(providerId, authMode)
         override fun isCurrent(binding: ProviderCredentialBinding) = ProviderCredentialRepository.isCurrent(binding)
         override fun accessToken(providerId: String, authMode: String, controller: AgentRunController, rejected: String?) =

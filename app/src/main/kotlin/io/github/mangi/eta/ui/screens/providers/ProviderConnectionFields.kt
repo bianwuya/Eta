@@ -46,6 +46,7 @@ internal fun ProviderConnectionFields(
     onLogin: () -> Unit,
     onDisconnect: () -> Unit,
     onCancel: () -> Unit,
+    onRelogin: (String) -> Unit = {},
 ) {
     val nameState = rememberDraftTextFieldState(draft.name) { onDraftChange(draft.copy(name = it)) }
     val baseUrlState = rememberDraftTextFieldState(draft.baseUrl) { onDraftChange(draft.copy(baseUrl = it)) }
@@ -117,7 +118,9 @@ internal fun ProviderConnectionFields(
             },
         )
     }
-    if (oauth) {
+    if (draft.authMode == ProviderAuthModes.OPENAI_CHATGPT) {
+        CodexSubscriptionControls(provider.id, loginState, enabled, browserError, onOpenBrowser, onLogin, onRelogin, onCancel, onManageUsage)
+    } else if (oauth) {
         ProviderAccountControls(
             state = loginState,
             authMode = draft.authMode,

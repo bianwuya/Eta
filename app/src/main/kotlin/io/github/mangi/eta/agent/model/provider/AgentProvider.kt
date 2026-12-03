@@ -50,6 +50,8 @@ internal data class ProviderRequest(
     val purpose: ProviderRequestPurpose = ProviderRequestPurpose.CHAT,
     val toolResultImages: Map<String, List<AgentModelClient.ModelImage>> = emptyMap(),
 ) {
+    /** A retry is the same logical request; UI account changes apply to the following request. */
+    internal val credentialSelection = ProviderRequestCredentialSelection()
     val effectiveConfig: AgentModelClient.ModelConfig get() {
         val connected = ProviderConnectionProfile.forAuthMode(config.authMode)?.let { profile ->
             config.copy(

@@ -16,6 +16,7 @@ internal data class ProviderCredentialBinding(
     val providerId: String,
     val authMode: String,
     val generation: Long,
+    val credentialSlotId: String = providerId,
 )
 
 internal class ProviderLoginPrompt(

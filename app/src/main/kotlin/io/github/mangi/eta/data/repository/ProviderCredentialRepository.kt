@@ -18,7 +18,7 @@ import io.github.mangi.eta.data.model.ProviderAuthModes
 /** 仅由 Eta 主进程初始化和访问；调用方在 I/O 线程执行，不将返回的令牌写入配置。 */
 internal object ProviderCredentialRepository {
     @Volatile private var sessions: ProviderCredentialSessions? = null
-    private var legacyMigration: LegacyCodexCredentialMigration? = null
+    private var subscriptions: CodexSubscriptionRepository? = null
 
     @Synchronized
     fun init(context: Context) {
@@ -26,45 +26,52 @@ internal object ProviderCredentialRepository {
         val storage = LegacyCodexCredentialMigration(
             EncryptedProviderCredentialStorage(context), DeviceLegacyCodexMigrationState(context), migrateOnRead = false,
         )
-        legacyMigration = storage
         sessions = ProviderCredentialSessions(storage, LiveProviderOAuthClient())
+        subscriptions = CodexSubscriptionRepository(requireNotNull(sessions), DeviceCodexSubscriptionStore(context))
     }
 
     fun account(providerId: String, authMode: String): ProviderAccountSummary? {
-        migrateCodex(providerId, authMode)
+        if (authMode == ProviderAuthModes.OPENAI_CHATGPT) return codexSubscriptions().account(providerId)
         return sessions().account(providerId, authMode)
     }
 
     fun binding(providerId: String, authMode: String): ProviderCredentialBinding {
-        migrateCodex(providerId, authMode)
+        if (authMode == ProviderAuthModes.OPENAI_CHATGPT) return codexSubscriptions().binding(providerId)
         return sessions().binding(providerId, authMode)
     }
 
     fun isCurrent(binding: ProviderCredentialBinding): Boolean {
-        migrateCodex(binding.providerId, binding.authMode)
         return sessions().isCurrent(binding)
     }
 
     fun login(providerId: String, authMode: String, controller: AgentRunController,
         onPrompt: (ProviderLoginPrompt) -> Unit): ProviderAccountSummary =
-        sessions().login(providerId, authMode, controller, onPrompt)
+        if (authMode == ProviderAuthModes.OPENAI_CHATGPT) codexSubscriptions().login(providerId, controller, onPrompt)
+        else sessions().login(providerId, authMode, controller, onPrompt)
 
     fun accessToken(providerId: String, authMode: String, controller: AgentRunController,
         rejectedAccessToken: String? = null): String {
-        migrateCodex(providerId, authMode)
+        if (authMode == ProviderAuthModes.OPENAI_CHATGPT) return sessions().accessToken(binding(providerId, authMode), controller, rejectedAccessToken)
         return sessions().accessToken(providerId, authMode, controller, rejectedAccessToken)
     }
 
     fun disconnect(providerId: String, authMode: String, controller: AgentRunController): Boolean? {
-        migrateCodex(providerId, authMode)
+        if (authMode == ProviderAuthModes.OPENAI_CHATGPT) {
+            val id = codexSubscriptions().views(providerId).firstOrNull { it.current }?.accountId ?: return true
+            return codexSubscriptions().remove(providerId, id, controller)
+        }
         return sessions().disconnect(providerId, authMode, controller)
     }
 
-    fun forget(providerId: String) = sessions().forget(providerId)
-
-    private fun migrateCodex(providerId: String, authMode: String) {
-        if (authMode == ProviderAuthModes.OPENAI_CHATGPT) legacyMigration?.migrate(providerId)
+    fun forget(providerId: String) {
+        codexSubscriptions().forget(providerId)
     }
+
+    fun codexSubscriptions(): CodexSubscriptionRepository = subscriptions
+        ?: throw ProviderAuthException("oauth_not_initialized", "登录服务尚未就绪，请重新打开 Eta")
+
+    fun accessToken(binding: ProviderCredentialBinding, controller: AgentRunController, rejected: String? = null): String =
+        sessions().accessToken(binding, controller, rejected)
 
     private fun sessions(): ProviderCredentialSessions = sessions
         ?: throw ProviderAuthException(
