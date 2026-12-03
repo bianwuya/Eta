@@ -10,6 +10,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CodexSubscriptionRepositoryTest {
+    @Test fun restoringAfterOfficialLoginDoesNotAliasTwoLegacyAccountsToTheSameSlot() {
+        val f = CodexSubscriptionTestFixture()
+        val old = requireNotNull(f.store.pool)
+        val entries = old.accounts.map { if (it.accountId == "first") it.copy(credentialSlotId = "fixture") else it }
+        f.store.legacy = CodexSubscriptionRepository.JSON.encodeToString(CodexSubscriptionIndex(listOf(old.copy(accounts = entries, selectedAccountId = "backup"))))
+        f.store.pool = null
+        f.storage.write("fixture", f.credential("backup"))
+        val views = f.repository.views("fixture")
+        assertEquals(3, views.size)
+        assertTrue(views.first { it.accountId == "backup" }.loggedIn)
+        assertFalse(views.first { it.accountId == "first" }.loggedIn)
+        assertEquals("fixture", f.repository.binding("fixture").credentialSlotId)
+        assertEquals(3, f.repository.pool("fixture").accounts.map { it.credentialSlotId }.distinct().size)
+    }
     @Test fun quotaLookupDoesNotSelectADisabledAccount() {
         val f = CodexSubscriptionTestFixture()
         val fixed = f.repository.binding("fixture", "disabled")

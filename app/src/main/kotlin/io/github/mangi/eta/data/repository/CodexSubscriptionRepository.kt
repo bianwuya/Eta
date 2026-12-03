@@ -282,7 +282,14 @@ internal class CodexSubscriptionRepository(
             val matching = if (official.accessToken.isBlank()) entries.find {
                 it.accountId == legacy?.selectedAccountId && it.identitySubject == official.subject
             } else entries.find { it.identitySubject == official.subject && it.identityAccountId == official.accountId }
-            if (matching != null) entries = entries.map { if (it.accountId == matching.accountId) it.copy(credentialSlotId = providerId) else it }
+            if (matching != null) entries = entries.map {
+                when {
+                    it.accountId == matching.accountId -> it.copy(credentialSlotId = providerId)
+                    it.credentialSlotId == providerId -> it.copy(
+                        credentialSlotId = "$providerId#account:${UUID.randomUUID()}", requiresLogin = true)
+                    else -> it
+                }
+            }
             else {
                 // A newer single-account login/logout is authoritative over the old selected slot.
                 entries = entries.map {
